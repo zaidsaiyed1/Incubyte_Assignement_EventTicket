@@ -108,7 +108,7 @@ class ProjectRoutingSmokeTests(SimpleTestCase):
 
 
 # ---------------------------------------------------------------------------
-# RED phase tests: assessment requirements yet to be implemented
+# Domain API & business-rule tests
 # ---------------------------------------------------------------------------
 
 
@@ -147,8 +147,8 @@ class ApiTestMixin:
         return {"Authorization": f"Bearer {token}"}
 
 
-class EventApiRedTests(ApiTestMixin, TestCase):
-    """RED tests for protected event management, listing, and search endpoints."""
+class EventApiTests(ApiTestMixin, TestCase):
+    """Tests for protected event management, listing, and search endpoints."""
 
     def setUp(self):
         self.admin = User.objects.create_superuser(
@@ -243,9 +243,125 @@ class EventApiRedTests(ApiTestMixin, TestCase):
         self.assertIn("EVT-FUT", codes)
         self.assertNotIn("EVT-PAST", codes)
 
+    def test_search_events_filters_by_name_venue_category_date_range_and_price_range(self):
+        admin_headers = self.auth_headers_for("admin_user", "AdminPassword123!")
+        early_iso = (timezone.now() + timedelta(days=3)).isoformat()
+        late_iso = (timezone.now() + timedelta(days=20)).isoformat()
 
-class BookingApiRedTests(ApiTestMixin, TestCase):
-    """RED tests for booking, seat management, and cancellation business rules."""
+        self.post_json(
+            "/api/events",
+            {
+                "event_code": "EVT-SRCH-1",
+                "name": "Symphony Live",
+                "venue": "Grand Theatre",
+                "category": "concert",
+                "date_time": early_iso,
+                "ticket_price": "40.00",
+                "seats_available": 50,
+            },
+            admin_headers,
+        )
+        self.post_json(
+            "/api/events",
+            {
+                "event_code": "EVT-SRCH-2",
+                "name": "Tech Summit",
+                "venue": "Convention Center",
+                "category": "conference",
+                "date_time": late_iso,
+                "ticket_price": "150.00",
+                "seats_available": 80,
+            },
+            admin_headers,
+        )
+
+        user_headers = self.auth_headers_for("regular_user", "UserPassword123!")
+
+        by_name = self.client.get("/api/events/search?name=Symphony", headers=user_headers)
+        self.assertEqual(by_name.status_code, 200)
+        self.assertEqual([e["event_code"] for e in by_name.json()], ["EVT-SRCH-1"])
+
+        by_venue = self.client.get("/api/events/search?venue=Convention", headers=user_headers)
+        self.assertEqual(by_venue.status_code, 200)
+        self.assertEqual([e["event_code"] for e in by_venue.json()], ["EVT-SRCH-2"])
+
+        by_category = self.client.get("/api/events/search?category=concert", headers=user_headers)
+        self.assertEqual(by_category.status_code, 200)
+        self.assertEqual([e["event_code"] for e in by_category.json()], ["EVT-SRCH-1"])
+
+        by_price = self.client.get(
+            "/api/events/search?min_price=100&max_price=200", headers=user_headers
+        )
+        self.assertEqual(by_price.status_code, 200)
+        self.assertEqual([e["event_code"] for e in by_price.json()], ["EVT-SRCH-2"])
+
+        start_date = (timezone.now() + timedelta(days=1)).date().isoformat()
+        end_date = (timezone.now() + timedelta(days=10)).date().isoformat()
+        by_date = self.client.get(
+            f"/api/events/search?start_date={start_date}&end_date={end_date}",
+            headers=user_headers,
+        )
+        self.assertEqual(by_date.status_code, 200)
+        self.assertEqual([e["event_code"] for e in by_date.json()], ["EVT-SRCH-1"])
+
+    def test_non_admin_cannot_update_or_delete_event(self):
+        admin_headers = self.auth_headers_for("admin_user", "AdminPassword123!")
+        created = self.post_json(
+            "/api/events", self._event_payload(code="EVT-PERM"), admin_headers
+        )
+        self.assertEqual(created.status_code, 201)
+        event_id = created.json()["id"]
+
+        user_headers = self.auth_headers_for("regular_user", "UserPassword123!")
+        upd = self.put_json(
+            f"/api/events/{event_id}",
+            self._event_payload(code="EVT-PERM", seats=200),
+            user_headers,
+        )
+        self.assertEqual(upd.status_code, 403)
+
+        del_resp = self.client.delete(f"/api/events/{event_id}", headers=user_headers)
+        self.assertEqual(del_resp.status_code, 403)
+
+    def test_update_event_rejects_duplicate_event_code_with_400(self):
+        admin_headers = self.auth_headers_for("admin_user", "AdminPassword123!")
+        self.post_json("/api/events", self._event_payload(code="EVT-A"), admin_headers)
+        second = self.post_json(
+            "/api/events", self._event_payload(code="EVT-B"), admin_headers
+        )
+        self.assertEqual(second.status_code, 201)
+        second_id = second.json()["id"]
+
+        dup_upd = self.put_json(
+            f"/api/events/{second_id}",
+            self._event_payload(code="EVT-A"),
+            admin_headers,
+        )
+        self.assertEqual(dup_upd.status_code, 400)
+
+    def test_event_rejects_negative_price_or_seats_or_end_before_start(self):
+        admin_headers = self.auth_headers_for("admin_user", "AdminPassword123!")
+        bad_price = self._event_payload(code="EVT-BAD1")
+        bad_price["ticket_price"] = "-10.00"
+        self.assertEqual(
+            self.post_json("/api/events", bad_price, admin_headers).status_code, 400
+        )
+
+        bad_seats = self._event_payload(code="EVT-BAD2", seats=-5)
+        self.assertEqual(
+            self.post_json("/api/events", bad_seats, admin_headers).status_code, 400
+        )
+
+        bad_dates = self._event_payload(code="EVT-BAD3")
+        bad_dates["event_startdate"] = self.future_iso
+        bad_dates["event_enddate"] = self.past_iso
+        self.assertEqual(
+            self.post_json("/api/events", bad_dates, admin_headers).status_code, 400
+        )
+
+
+class BookingApiTests(ApiTestMixin, TestCase):
+    """Tests for booking, seat management, and cancellation business rules."""
 
     def setUp(self):
         self.admin = User.objects.create_superuser(
@@ -320,6 +436,117 @@ class BookingApiRedTests(ApiTestMixin, TestCase):
         self.assertEqual(str(booked.json()["total_price"]), "100.00")
         self.assertEqual(booked.json()["status"], "confirmed")
 
+        from core.models import Event
+
+        event = Event.objects.get(pk=event_id)
+        self.assertEqual(event.event_seats_available, 3)
+
+    def test_invalid_booking_does_not_modify_seats_available(self):
+        admin_headers = self.auth_headers_for("admin_user", "AdminPassword123!")
+        event_resp = self.post_json(
+            "/api/events",
+            {
+                "event_code": "EVT-NOCHG",
+                "name": "No Change Event",
+                "venue": "Hall B",
+                "category": "concert",
+                "date_time": self.future_iso,
+                "ticket_price": "20.00",
+                "seats_available": 4,
+            },
+            admin_headers,
+        )
+        self.assertEqual(event_resp.status_code, 201)
+        event_id = event_resp.json()["id"]
+
+        buyer_headers = self.auth_headers_for("buyer_one", "BuyerPassword123!")
+        for bad_payload in ({"tickets": 0}, {"tickets": -3}, {"tickets": 5}, {}):
+            resp = self.post_json(
+                f"/api/events/{event_id}/book", bad_payload, buyer_headers
+            )
+            self.assertEqual(resp.status_code, 400)
+
+        from core.models import Event
+
+        self.assertEqual(Event.objects.get(pk=event_id).event_seats_available, 4)
+
+    def test_admin_can_add_seats_and_non_admin_or_invalid_count_rejected(self):
+        admin_headers = self.auth_headers_for("admin_user", "AdminPassword123!")
+        event_resp = self.post_json(
+            "/api/events",
+            {
+                "event_code": "EVT-SEATS",
+                "name": "Add Seats Show",
+                "venue": "Arena",
+                "category": "sports",
+                "date_time": self.future_iso,
+                "ticket_price": "35.00",
+                "seats_available": 10,
+            },
+            admin_headers,
+        )
+        self.assertEqual(event_resp.status_code, 201)
+        event_id = event_resp.json()["id"]
+
+        buyer_headers = self.auth_headers_for("buyer_one", "BuyerPassword123!")
+        self.assertEqual(
+            self.post_json(
+                f"/api/events/{event_id}/add-seats", {"seats": 25}, buyer_headers
+            ).status_code,
+            403,
+        )
+
+        for bad_seats in (0, -5, 1.5, "ten"):
+            self.assertEqual(
+                self.post_json(
+                    f"/api/events/{event_id}/add-seats",
+                    {"seats": bad_seats},
+                    admin_headers,
+                ).status_code,
+                400,
+            )
+
+        added = self.post_json(
+            f"/api/events/{event_id}/add-seats", {"seats": 50}, admin_headers
+        )
+        self.assertEqual(added.status_code, 200)
+        self.assertEqual(added.json()["seats_available"], 60)
+
+    def test_my_bookings_returns_only_logged_in_users_bookings(self):
+        admin_headers = self.auth_headers_for("admin_user", "AdminPassword123!")
+        event_resp = self.post_json(
+            "/api/events",
+            {
+                "event_code": "EVT-MINE",
+                "name": "My Bookings Show",
+                "venue": "Club",
+                "category": "concert",
+                "date_time": self.future_iso,
+                "ticket_price": "25.00",
+                "seats_available": 20,
+            },
+            admin_headers,
+        )
+        self.assertEqual(event_resp.status_code, 201)
+        event_id = event_resp.json()["id"]
+
+        buyer1_headers = self.auth_headers_for("buyer_one", "BuyerPassword123!")
+        buyer2_headers = self.auth_headers_for("buyer_two", "BuyerPassword123!")
+
+        b1 = self.post_json(
+            f"/api/events/{event_id}/book", {"tickets": 2}, buyer1_headers
+        )
+        b2 = self.post_json(
+            f"/api/events/{event_id}/book", {"tickets": 1}, buyer2_headers
+        )
+        self.assertIn(b1.status_code, (200, 201))
+        self.assertIn(b2.status_code, (200, 201))
+
+        my_resp = self.client.get("/api/bookings/me", headers=buyer1_headers)
+        self.assertEqual(my_resp.status_code, 200)
+        booking_ids = [item["id"] for item in my_resp.json()]
+        self.assertEqual(booking_ids, [b1.json()["id"]])
+
     def test_booking_past_event_is_rejected(self):
         admin_headers = self.auth_headers_for("admin_user", "AdminPassword123!")
         event_resp = self.post_json(
@@ -391,9 +618,87 @@ class BookingApiRedTests(ApiTestMixin, TestCase):
         )
         self.assertEqual(second_cancel.status_code, 400)
 
+        from core.models import Event
 
-class SoftDeleteHistoryRedTests(ApiTestMixin, TestCase):
-    """RED tests for DB-level soft deletion (is_deleted) to preserve history."""
+        self.assertEqual(Event.objects.get(pk=event_id).event_seats_available, 10)
+
+    def test_cancel_booking_after_event_started_is_rejected(self):
+        from core.models import Booking, Category, Event
+
+        cat = Category.objects.create(category_name="conference")
+        started_event = Event.objects.create(
+            event_code="EVT-STARTED",
+            event_name="Already Started",
+            event_venue="Room 1",
+            category_id=cat,
+            event_startdate=self.past_iso,
+            event_enddate=self.future_iso,
+            event_ticket_price="20.00",
+            event_seats_available=5,
+        )
+        booking = Booking.objects.create(
+            event_id=started_event,
+            booking_seats=2,
+            user=self.user,
+            total_price="40.00",
+            status="confirmed",
+        )
+
+        owner_headers = self.auth_headers_for("buyer_one", "BuyerPassword123!")
+        resp = self.post_json(
+            f"/api/bookings/{booking.booking_id}/cancel", {}, owner_headers
+        )
+        self.assertEqual(resp.status_code, 400)
+        booking.refresh_from_db()
+        self.assertEqual(booking.status, "confirmed")
+
+
+class CategoryApiTests(ApiTestMixin, TestCase):
+    """Tests for category listing, admin CRUD, and soft deletion."""
+
+    def setUp(self):
+        self.admin = User.objects.create_superuser(
+            username="cat_admin", password="AdminPassword123!"
+        )
+        self.user = User.objects.create_user(
+            username="cat_user", password="UserPassword123!"
+        )
+
+    def test_categories_require_auth_and_admin_for_mutations_and_soft_delete(self):
+        self.assertEqual(self.client.get("/api/categories").status_code, 401)
+
+        user_headers = self.auth_headers_for("cat_user", "UserPassword123!")
+        admin_headers = self.auth_headers_for("cat_admin", "AdminPassword123!")
+
+        self.assertEqual(
+            self.post_json(
+                "/api/categories", {"name": "Workshop"}, user_headers
+            ).status_code,
+            403,
+        )
+
+        created = self.post_json(
+            "/api/categories", {"name": "Workshop"}, admin_headers
+        )
+        self.assertEqual(created.status_code, 201)
+        cat_id = created.json()["id"]
+
+        listed = self.client.get("/api/categories", headers=user_headers)
+        self.assertEqual(listed.status_code, 200)
+        self.assertIn("Workshop", [c["name"] for c in listed.json()])
+
+        deleted = self.client.delete(f"/api/categories/{cat_id}", headers=admin_headers)
+        self.assertIn(deleted.status_code, (200, 204))
+
+        from core.models import Category
+
+        self.assertTrue(Category.objects.get(pk=cat_id).is_deleted)
+        after_delete = self.client.get("/api/categories", headers=user_headers)
+        self.assertNotIn("Workshop", [c["name"] for c in after_delete.json()])
+
+
+class SoftDeleteHistoryTests(ApiTestMixin, TestCase):
+    """Tests for DB-level soft deletion (is_deleted) to preserve history."""
 
     def setUp(self):
         self.admin = User.objects.create_superuser(

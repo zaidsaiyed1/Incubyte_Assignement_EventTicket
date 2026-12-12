@@ -1,3 +1,4 @@
+from django.conf import settings
 from django.db import models
 
 
@@ -31,7 +32,12 @@ class Booking(models.Model):
       booking_id = models.BigAutoField(primary_key=True)
       event_id = models.ForeignKey(Event, on_delete=models.PROTECT)
       booking_seats = models.IntegerField(null=False, default=0)
-      user_id = models.BigIntegerField(null=False)
+      user = models.ForeignKey(
+          settings.AUTH_USER_MODEL,
+          on_delete=models.PROTECT,
+          related_name='bookings',
+          db_column='user_id',
+      )
       total_price = models.DecimalField(max_digits=10,decimal_places=2)
       status = models.CharField(max_length=20,default='confirmed')
       is_deleted = models.BooleanField(default=False)
