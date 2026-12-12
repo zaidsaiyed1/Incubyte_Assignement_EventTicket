@@ -1,6 +1,7 @@
 from decimal import Decimal, InvalidOperation
 
 from django.db import transaction
+from django.db.models import Q
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -48,6 +49,13 @@ def _apply_date_filter(queryset, raw_value, param_name, op):
     if parsed_d is None:
         raise ValidationError({param_name: f'Invalid date for {param_name}.'})
     return queryset.filter(**{f'event_startdate__date__{op}': parsed_d})
+
+
+def _filter_upcoming_or_today(queryset):
+    """Include upcoming events, ongoing events, and today's already-started events."""
+    now = timezone.now()
+    today = timezone.localdate()
+    return queryset.filter(Q(event_enddate__gte=now) | Q(event_startdate__date=today))
 
 
 class CategoryListCreateView(APIView):
@@ -106,11 +114,9 @@ class EventListCreateView(APIView):
         return [IsAuthenticated()]
 
     def get(self, request):
-        events = (
-            Event.objects.select_related('category_id')
-            .filter(is_deleted=False, event_startdate__gt=timezone.now())
-            .order_by('event_startdate')
-        )
+        events = _filter_upcoming_or_today(
+            Event.objects.select_related('category_id').filter(is_deleted=False)
+        ).order_by('event_startdate')
         return Response(
             EventSerializer(events, many=True).data,
             status=status.HTTP_200_OK,
@@ -192,7 +198,7 @@ class EventSearchView(APIView):
         if start_raw:
             events = _apply_date_filter(events, start_raw, 'start_date', 'gte')
         elif params.get('include_past') != 'true':
-            events = events.filter(event_startdate__gt=timezone.now())
+            events = _filter_upcoming_or_today(events)
 
         if end_raw:
             events = _apply_date_filter(events, end_raw, 'end_date', 'lte')

@@ -27,10 +27,17 @@ export function EventCard({ event, onBook, isAdmin = false }) {
     >
       <div>
         <div className="flex items-start justify-between gap-2">
-          <span className="inline-flex items-center gap-1 rounded bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">
-            <Tag className="h-3 w-3" aria-hidden="true" />
-            <span>{event.category}</span>
-          </span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="inline-flex items-center gap-1 rounded bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">
+              <Tag className="h-3 w-3" aria-hidden="true" />
+              <span>{event.category}</span>
+            </span>
+            {hasStarted && (
+              <span className="rounded bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-800">
+                Already started
+              </span>
+            )}
+          </div>
           <span className="font-mono text-xs text-slate-500">{event.event_code}</span>
         </div>
 

@@ -243,6 +243,45 @@ class EventApiTests(ApiTestMixin, TestCase):
         self.assertIn("EVT-FUT", codes)
         self.assertNotIn("EVT-PAST", codes)
 
+    def test_list_and_search_include_todays_started_event_but_reject_booking(self):
+        admin_headers = self.auth_headers_for("admin_user", "AdminPassword123!")
+        now = timezone.now()
+        today_started_iso = now.replace(hour=0, minute=1, second=0, microsecond=0).isoformat()
+        if now.hour == 0 and now.minute < 2:
+            today_started_iso = (now - timedelta(seconds=30)).isoformat()
+
+        self.post_json(
+            "/api/events",
+            self._event_payload(code="EVT-YESTERDAY", date_time=self.past_iso),
+            admin_headers,
+        )
+        today_resp = self.post_json(
+            "/api/events",
+            {
+                **self._event_payload(code="EVT-TODAY", date_time=today_started_iso),
+                "event_enddate": (now + timedelta(hours=4)).isoformat(),
+            },
+            admin_headers,
+        )
+        self.assertEqual(today_resp.status_code, 201)
+        today_id = today_resp.json()["id"]
+
+        user_headers = self.auth_headers_for("regular_user", "UserPassword123!")
+        list_resp = self.client.get("/api/events", headers=user_headers)
+        self.assertEqual(list_resp.status_code, 200)
+        codes = [item["event_code"] for item in list_resp.json()]
+        self.assertIn("EVT-TODAY", codes)
+        self.assertNotIn("EVT-YESTERDAY", codes)
+
+        search_resp = self.client.get("/api/events/search", headers=user_headers)
+        self.assertEqual(search_resp.status_code, 200)
+        self.assertIn("EVT-TODAY", [item["event_code"] for item in search_resp.json()])
+
+        book_started = self.post_json(
+            f"/api/events/{today_id}/book", {"tickets": 1}, user_headers
+        )
+        self.assertEqual(book_started.status_code, 400)
+
     def test_search_events_filters_by_name_venue_category_date_range_and_price_range(self):
         admin_headers = self.auth_headers_for("admin_user", "AdminPassword123!")
         early_iso = (timezone.now() + timedelta(days=3)).isoformat()
